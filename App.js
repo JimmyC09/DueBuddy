@@ -1,10 +1,11 @@
-
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   AppState,
   Keyboard,
   KeyboardAvoidingView,
+  Modal,
+  ActivityIndicator,
   Platform,
   Pressable,
   SafeAreaView,
@@ -26,6 +27,7 @@ import {
 
 import {
   getDaysRemaining,
+  getNextDueDate,
   getDueLabel,
 } from './utils/dates';
 
@@ -37,6 +39,10 @@ import {
 
 const COLORS = {
   background: '#17131F',
+  border: '#382D48',
+  success: '#A8DFC5',
+  urgent: '#F5B9C9',
+  soon: '#F6D29A',
   card: '#282033',
   secondary: '#403052',
   primary: '#C9AAFF',
@@ -73,6 +79,16 @@ export default function App() {
     'Checking reminders...'
   );
 
+  // Reminder center state.
+  const [showReminders, setShowReminders] = useState(false);
+  const [scheduleLoading, setScheduleLoading] = useState(false);
+  const [scheduleError, setScheduleError] = useState('');
+  const [scheduledCount, setScheduledCount] = useState(0);
+  const [scheduledItems, setScheduledItems] = useState([]);
+
+  const scheduleLock = useRef(false);
+
+  // Responsibility form state.
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [name, setName] = useState('');
@@ -290,8 +306,15 @@ export default function App() {
     );
   }
 
-  // Inspect the actual scheduled notifications.
+  // Read existing scheduled notifications.
+  // This function does not create additional reminders.
   async function viewScheduledReminders() {
+    if (scheduleLock.current) return;
+
+    scheduleLock.current = true;
+    setScheduleLoading(true);
+    setScheduleError('');
+
     try {
       const scheduled = await getScheduledReminders();
 
@@ -310,8 +333,18 @@ export default function App() {
             item.trigger
           );
 
-        if (timestamp !== null) {
+        if (
+          typeof timestamp === 'number' &&
+          Number.isFinite(timestamp)
+        ) {
+          const responsibility = responsibilities.find(
+            (entry) =>
+              entry.id === item.content.data?.responsibilityId
+          );
+
           upcoming.push({
+            id: item.identifier,
+            name: responsibility?.name || 'Responsibility',
             message: item.content.body,
             timestamp,
           });
@@ -322,46 +355,22 @@ export default function App() {
         (a, b) => a.timestamp - b.timestamp
       );
 
-      const details = upcoming
-        .slice(0, 5)
-        .map((item) => {
-          const date = new Date(item.timestamp);
-
-          return `${date.toLocaleString()}\n${item.message}`;
-        })
-        .join('\n\n');
-
-      Alert.alert(
-        `${scheduled.length} scheduled reminders`,
-        details
-          ? `Next 5 reminders (or fewer):\n\n${details}`
-          : 'No upcoming reminders found.'
-      );
+      setScheduledCount(scheduled.length);
+      setScheduledItems(upcoming);
     } catch (error) {
-      Alert.alert('Error', error.message);
+      setScheduleError(
+        'Unable to read the reminder schedule. Please try again.'
+      );
+    } finally {
+      scheduleLock.current = false;
+      setScheduleLoading(false);
     }
   }
 
-  // Open the notification management menu.
+  // Open the full-screen reminder center.
   function openReminderMenu() {
-    Alert.alert(
-      'DueBuddy reminders',
-      reminderStatus,
-      [
-        {
-          text: 'View schedule',
-          onPress: viewScheduledReminders,
-        },
-        {
-          text: 'Send test notification',
-          onPress: scheduleTestNotification,
-        },
-        {
-          text: 'Close',
-          style: 'cancel',
-        },
-      ]
-    );
+    setShowReminders(true);
+    viewScheduledReminders();
   }
 
   // Preserve the working CP3 notification test.
@@ -422,6 +431,21 @@ export default function App() {
     }
   );
 
+  // Change Buddy's message based on upcoming deadlines.
+  const buddyMessage = !loaded
+    ? 'Getting your responsibilities ready...'
+    : responsibilities.length === 0
+      ? 'Add a responsibility once. I’ll remember the dates.'
+      : upcomingCount === 0
+        ? 'Nothing due in the next 7 days. Enjoy the breathing room!'
+        : upcomingCount === 1
+          ? 'One deadline coming up. We’ve got this!'
+          : 'A few deadlines are coming up. Let’s stay ahead!';
+
+  const remindersHealthy = reminderStatus.includes(
+    'automatic reminders scheduled'
+  );
+
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="light" />
@@ -440,9 +464,15 @@ export default function App() {
         >
           {/* Header */}
           <View style={styles.header}>
-            <Text style={styles.logo}>
-              duebuddy.
-            </Text>
+            <View style={styles.brand}>
+              <Text style={styles.logo}>
+                duebuddy.
+              </Text>
+
+              <Text style={styles.date}>
+                {todayLabel}
+              </Text>
+            </View>
 
             <Pressable
               style={styles.iconButton}
@@ -458,84 +488,6 @@ export default function App() {
             </Pressable>
           </View>
 
-          <Text style={styles.date}>
-            {todayLabel}
-          </Text>
-
-          {/* Welcome card */}
-          <View style={styles.welcomeCard}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.greeting}>
-                Hey, bestie!
-              </Text>
-
-              <Text style={styles.welcomeText}>
-                Being responsible looks good on you.
-              </Text>
-
-              <Text style={styles.welcomeCount}>
-                {upcomingCount} due in the next 7 days
-              </Text>
-            </View>
-
-            {/* DueBuddy mascot */}
-            <View style={styles.mascot}>
-              <View style={styles.eyes}>
-                <View style={styles.eye}>
-                  <View style={styles.pupil} />
-                </View>
-
-                <View style={styles.eye}>
-                  <View style={styles.pupil} />
-                </View>
-              </View>
-
-              <View style={styles.face}>
-                <View style={styles.cheek} />
-                <View style={styles.smile} />
-                <View style={styles.cheek} />
-              </View>
-            </View>
-          </View>
-
-          {/* Summary cards */}
-          <View style={styles.summaryRow}>
-            <View style={styles.summaryCard}>
-              <Text style={styles.summaryNumber}>
-                {responsibilities.length}
-              </Text>
-
-              <Text style={styles.summaryLabel}>
-                Responsibilities
-              </Text>
-            </View>
-
-            <View style={styles.summaryCard}>
-              <Text style={styles.summaryNumber}>
-                {upcomingCount}
-              </Text>
-
-              <Text style={styles.summaryLabel}>
-                Due this week
-              </Text>
-            </View>
-          </View>
-
-          {/* Automatic reminder status */}
-          <View style={styles.reminderCard}>
-            <Feather
-              name="bell"
-              size={17}
-              color={COLORS.primary}
-            />
-
-            <Text style={styles.reminderText}>
-              {saving
-                ? 'Updating reminders...'
-                : reminderStatus}
-            </Text>
-          </View>
-
           {/* Add or edit responsibility form */}
           {showForm && (
             <View style={styles.formCard}>
@@ -548,7 +500,12 @@ export default function App() {
 
                 <Pressable
                   disabled={saving}
-                  onPress={resetForm}
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    resetForm();
+                  }}
+                  accessibilityLabel="Close responsibility form"
+                  accessibilityRole="button"
                 >
                   <Feather
                     name="x"
@@ -640,7 +597,10 @@ export default function App() {
               </View>
 
               <Pressable
-                style={styles.primaryButton}
+                style={[
+                  styles.primaryButton,
+                  (saving || !loaded) && styles.disabled,
+                ]}
                 onPress={handleSave}
                 disabled={saving || !loaded}
               >
@@ -653,10 +613,143 @@ export default function App() {
             </View>
           )}
 
-          {/* Responsibility list */}
-          <Text style={styles.sectionTitle}>
-            UPCOMING RESPONSIBILITIES
-          </Text>
+          {/* Welcome card */}
+          <View style={styles.welcomeCard}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.greeting}>
+                Hey, bestie!
+              </Text>
+
+              <Text style={styles.welcomeText}>
+                {buddyMessage}
+              </Text>
+            </View>
+
+            {/* DueBuddy mascot */}
+            <View style={styles.mascot}>
+              <View style={styles.eyes}>
+                <View style={styles.eye}>
+                  <View style={styles.pupil} />
+                </View>
+
+                <View style={styles.eye}>
+                  <View style={styles.pupil} />
+                </View>
+              </View>
+
+              <View style={styles.face}>
+                <View style={styles.cheek} />
+                <View style={styles.smile} />
+                <View style={styles.cheek} />
+              </View>
+            </View>
+          </View>
+
+          {/* Summary cards */}
+          <View style={styles.summaryRow}>
+            <View style={styles.summaryCard}>
+              <Feather
+                name="layers"
+                size={19}
+                color={COLORS.primary}
+              />
+
+              <Text style={styles.summaryNumber}>
+                {responsibilities.length}
+              </Text>
+
+              <Text style={styles.summaryLabel}>
+                Responsibilities
+              </Text>
+            </View>
+
+            <View style={styles.summaryCard}>
+              <Feather
+                name="clock"
+                size={19}
+                color={COLORS.primary}
+              />
+
+              <Text style={styles.summaryNumber}>
+                {upcomingCount}
+              </Text>
+
+              <Text style={styles.summaryLabel}>
+                Due in 7 days
+              </Text>
+            </View>
+          </View>
+
+          {/* Automatic reminder status */}
+          <Pressable
+            style={styles.reminderCard}
+            onPress={openReminderMenu}
+            disabled={!loaded || saving}
+            accessibilityRole="button"
+            accessibilityLabel="View reminder schedule"
+          >
+            <View style={styles.reminderIcon}>
+              <Feather
+                name="bell"
+                size={19}
+                color={COLORS.primary}
+              />
+            </View>
+
+            <View style={{ flex: 1 }}>
+              <Text style={styles.reminderHeading}>
+                Reminder center
+              </Text>
+
+              <Text
+                style={[
+                  styles.reminderText,
+                  !saving &&
+                    remindersHealthy && {
+                      color: COLORS.success,
+                    },
+                ]}
+              >
+                {saving
+                  ? 'Updating reminders...'
+                  : reminderStatus}
+              </Text>
+            </View>
+
+            <Feather
+              name="chevron-right"
+              size={20}
+              color={COLORS.muted}
+            />
+          </Pressable>
+
+          {/* Responsibility list header */}
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionTitle}>
+              Upcoming
+            </Text>
+
+            <Pressable
+              style={[
+                styles.addButton,
+                (!loaded || saving) && styles.disabled,
+              ]}
+              onPress={openAddForm}
+              disabled={!loaded || saving}
+              accessibilityRole="button"
+              accessibilityLabel="Add responsibility"
+            >
+              <Feather
+                name="plus"
+                size={18}
+                color={COLORS.dark}
+              />
+
+              <Text style={styles.addButtonText}>
+                Add
+              </Text>
+            </Pressable>
+          </View>
 
           {!loaded && (
             <Text style={styles.date}>
@@ -664,6 +757,7 @@ export default function App() {
             </Text>
           )}
 
+          {/* Empty state */}
           {loaded &&
             sortedResponsibilities.length === 0 && (
               <View style={styles.emptyCard}>
@@ -678,17 +772,34 @@ export default function App() {
                 </Text>
 
                 <Text style={styles.emptyText}>
-                  Add your first responsibility to get started.
+                  Tap Add to set up your first monthly reminder.
                 </Text>
               </View>
             )}
 
+          {/* Responsibility cards */}
           {sortedResponsibilities.map((item) => {
             const categoryInfo =
               CATEGORIES.find(
                 (current) =>
                   current.name === item.category
               ) || CATEGORIES[CATEGORIES.length - 1];
+
+            const daysRemaining =
+              getDaysRemaining(item.day);
+
+            const nextDue = getNextDueDate(
+              item.day
+            ).toLocaleDateString('en-US', {
+              month: 'short',
+              day: 'numeric',
+            });
+
+            const urgent = daysRemaining <= 1;
+
+            const soon =
+              daysRemaining > 1 &&
+              daysRemaining <= 3;
 
             return (
               <View
@@ -710,13 +821,37 @@ export default function App() {
                     </Text>
 
                     <Text style={styles.billDate}>
-                      Monthly · Day {item.day}
+                      {item.category} · Monthly on day {item.day}
                     </Text>
                   </View>
 
-                  <Text style={styles.dueLabel}>
-                    {getDueLabel(item.day)}
-                  </Text>
+                  <View style={styles.deadline}>
+                    <View
+                      style={[
+                        styles.duePill,
+                        urgent && styles.urgentPill,
+                        soon && styles.soonPill,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.dueLabel,
+                          urgent && {
+                            color: COLORS.urgent,
+                          },
+                          soon && {
+                            color: COLORS.soon,
+                          },
+                        ]}
+                      >
+                        {getDueLabel(item.day)}
+                      </Text>
+                    </View>
+
+                    <Text style={styles.nextDate}>
+                      {nextDue}
+                    </Text>
+                  </View>
                 </View>
 
                 <View style={styles.actions}>
@@ -724,6 +859,8 @@ export default function App() {
                     style={styles.actionButton}
                     onPress={() => openEditForm(item)}
                     disabled={saving}
+                    accessibilityLabel={`Edit ${item.name}`}
+                    accessibilityRole="button"
                   >
                     <Feather
                       name="edit-2"
@@ -740,6 +877,8 @@ export default function App() {
                     style={styles.actionButton}
                     onPress={() => handleDelete(item)}
                     disabled={saving}
+                    accessibilityLabel={`Delete ${item.name}`}
+                    accessibilityRole="button"
                   >
                     <Feather
                       name="trash-2"
@@ -756,104 +895,305 @@ export default function App() {
             );
           })}
 
-          <Pressable
-            style={[
-              styles.primaryButton,
-              (!loaded || saving) && { opacity: 0.5 },
-            ]}
-            onPress={openAddForm}
-            disabled={!loaded || saving}
-          >
-            <Feather
-              name="plus"
-              color={COLORS.dark}
-              size={20}
-            />
-
-            <Text style={styles.primaryButtonText}>
-              Add responsibility
-            </Text>
-          </Pressable>
-
           <Text style={styles.footer}>
             Your responsibilities stay on this device.
           </Text>
         </ScrollView>
       </KeyboardAvoidingView>
+
+      {/* Full-screen reminder center */}
+      <Modal
+        visible={showReminders}
+        animationType="slide"
+        presentationStyle="fullScreen"
+        onRequestClose={() => setShowReminders(false)}
+      >
+        <SafeAreaView style={styles.safeArea}>
+          <StatusBar style="light" />
+
+          {/* Reminder center header */}
+          <View style={styles.modalHeader}>
+            <Pressable
+              style={styles.iconButton}
+              onPress={() => setShowReminders(false)}
+              accessibilityRole="button"
+              accessibilityLabel="Back to dashboard"
+            >
+              <Feather
+                name="arrow-left"
+                size={22}
+                color={COLORS.primary}
+              />
+            </Pressable>
+
+            <Text style={styles.modalTitle}>
+              Reminders
+            </Text>
+
+            <Pressable
+              style={[
+                styles.iconButton,
+                (saving || scheduleLoading) &&
+                  styles.disabled,
+              ]}
+              disabled={saving || scheduleLoading}
+              onPress={viewScheduledReminders}
+              accessibilityRole="button"
+              accessibilityLabel="Refresh reminder schedule"
+            >
+              <Feather
+                name="refresh-cw"
+                size={20}
+                color={COLORS.primary}
+              />
+            </Pressable>
+          </View>
+
+          <ScrollView
+            contentContainerStyle={styles.modalContent}
+          >
+            {/* Reminder summary */}
+            <View style={styles.scheduleHero}>
+              <Feather
+                name="bell"
+                size={26}
+                color={COLORS.dark}
+              />
+
+              <Text style={styles.scheduleNumber}>
+                {scheduleLoading || scheduleError
+                  ? '—'
+                  : scheduledCount}
+              </Text>
+
+              <Text style={styles.scheduleLabel}>
+                Scheduled reminders
+              </Text>
+
+              <Text style={styles.scheduleDescription}>
+                A little nudge at 10 AM, 3 days before,
+                1 day before and on the due date.
+              </Text>
+            </View>
+
+            {/* Notification warning */}
+            {!remindersHealthy && !saving && (
+              <View style={styles.warningCard}>
+                <Feather
+                  name="alert-circle"
+                  size={19}
+                  color={COLORS.soon}
+                />
+
+                <Text style={styles.warningText}>
+                  {reminderStatus}. Check notification
+                  settings or reopen DueBuddy to retry.
+                </Text>
+              </View>
+            )}
+
+            {/* Test notification button */}
+            <Pressable
+              style={styles.testButton}
+              onPress={scheduleTestNotification}
+              accessibilityRole="button"
+            >
+              <Feather
+                name="send"
+                size={18}
+                color={COLORS.primary}
+              />
+
+              <View style={{ flex: 1 }}>
+                <Text style={styles.reminderHeading}>
+                  Send test notification
+                </Text>
+
+                <Text style={styles.billDate}>
+                  Arrives in 10 seconds
+                </Text>
+              </View>
+
+              <Feather
+                name="chevron-right"
+                size={19}
+                color={COLORS.muted}
+              />
+            </Pressable>
+
+            <Text style={styles.sectionTitle}>
+              Next notifications
+            </Text>
+
+            <Text style={styles.scheduleNote}>
+              Each repeating reminder shows its next occurrence.
+            </Text>
+
+            {/* Scheduled reminders list */}
+            {scheduleLoading ? (
+              <ActivityIndicator
+                size="large"
+                color={COLORS.primary}
+              />
+            ) : scheduleError ? (
+              <Text style={styles.warningText}>
+                {scheduleError}
+              </Text>
+            ) : scheduledItems.length === 0 ? (
+              <View style={styles.emptyCard}>
+                <Feather
+                  name="bell-off"
+                  size={28}
+                  color={COLORS.primary}
+                />
+
+                <Text style={styles.emptyTitle}>
+                  No upcoming reminders
+                </Text>
+
+                <Text style={styles.emptyText}>
+                  Add a monthly responsibility and
+                  allow notifications.
+                </Text>
+              </View>
+            ) : (
+              scheduledItems.map((item) => {
+                const date = new Date(item.timestamp);
+
+                const dateLabel =
+                  date.toLocaleDateString('en-US', {
+                    weekday: 'short',
+                    month: 'short',
+                    day: 'numeric',
+                    year: 'numeric',
+                  });
+
+                const timeLabel =
+                  date.toLocaleTimeString('en-US', {
+                    hour: 'numeric',
+                    minute: '2-digit',
+                  });
+
+                return (
+                  <View
+                    style={styles.scheduleItem}
+                    key={item.id}
+                  >
+                    <View style={styles.reminderIcon}>
+                      <Feather
+                        name="clock"
+                        size={18}
+                        color={COLORS.primary}
+                      />
+                    </View>
+
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.billName}>
+                        {item.name}
+                      </Text>
+
+                      <Text style={styles.scheduleDate}>
+                        {dateLabel} · {timeLabel}
+                      </Text>
+
+                      <Text style={styles.scheduleMessage}>
+                        {item.message}
+                      </Text>
+                    </View>
+                  </View>
+                );
+              })
+            )}
+          </ScrollView>
+        </SafeAreaView>
+      </Modal>
     </SafeAreaView>
   );
 }
 
+// DueBuddy interface styling.
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: COLORS.background,
   },
+
   container: {
     padding: 22,
     paddingBottom: 50,
   },
+
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    marginBottom: 22,
   },
+
+  brand: {
+    flex: 1,
+  },
+
   logo: {
     color: COLORS.primary,
     fontSize: 36,
     fontWeight: '800',
     letterSpacing: -1.5,
   },
+
   iconButton: {
     padding: 12,
     borderRadius: 14,
     backgroundColor: COLORS.card,
   },
+
   date: {
     color: COLORS.muted,
     fontSize: 14,
-    marginTop: 8,
-    marginBottom: 20,
+    marginTop: 4,
   },
+
   welcomeCard: {
     backgroundColor: COLORS.primary,
     borderRadius: 24,
-    padding: 20,
+    padding: 22,
+    minHeight: 157,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 14,
     marginBottom: 16,
   },
+
   greeting: {
     color: COLORS.dark,
     fontSize: 25,
     fontWeight: '800',
   },
+
   welcomeText: {
     color: '#493363',
     fontSize: 14,
     lineHeight: 20,
     marginTop: 6,
   },
-  welcomeCount: {
-    color: COLORS.dark,
-    fontWeight: '700',
-    fontSize: 12,
-    marginTop: 12,
-  },
+
   mascot: {
-    width: 76,
-    height: 82,
+    width: 88,
+    height: 94,
     backgroundColor: COLORS.mascot,
-    borderRadius: 32,
+    borderRadius: 34,
+    borderWidth: 2,
+    borderColor: '#A27BE6',
     justifyContent: 'center',
     alignItems: 'center',
     transform: [{ rotate: '5deg' }],
   },
+
   eyes: {
     flexDirection: 'row',
     gap: 6,
   },
+
   eye: {
     width: 19,
     height: 26,
@@ -862,24 +1202,28 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+
   pupil: {
     width: 8,
     height: 12,
     borderRadius: 5,
     backgroundColor: COLORS.dark,
   },
+
   face: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
     marginTop: 7,
   },
+
   cheek: {
     width: 9,
     height: 6,
     backgroundColor: '#ECA6E3',
     borderRadius: 5,
   },
+
   smile: {
     width: 18,
     height: 10,
@@ -887,27 +1231,35 @@ const styles = StyleSheet.create({
     borderColor: COLORS.dark,
     borderRadius: 9,
   },
+
   summaryRow: {
     flexDirection: 'row',
     gap: 12,
     marginBottom: 16,
   },
+
   summaryCard: {
     flex: 1,
     backgroundColor: COLORS.card,
     borderRadius: 18,
     padding: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
   },
+
   summaryNumber: {
     color: COLORS.primary,
-    fontSize: 28,
+    fontSize: 30,
+    marginTop: 9,
     fontWeight: '800',
   },
+
   summaryLabel: {
     color: COLORS.muted,
     fontSize: 12,
     marginTop: 4,
   },
+
   reminderCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -915,32 +1267,82 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.card,
     padding: 14,
     borderRadius: 14,
-    marginBottom: 24,
+    marginBottom: 25,
+    borderWidth: 1,
+    borderColor: COLORS.border,
   },
+
+  reminderIcon: {
+    width: 42,
+    height: 42,
+    backgroundColor: COLORS.secondary,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  reminderHeading: {
+    color: COLORS.text,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+
   reminderText: {
     color: COLORS.primary,
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '500',
-    flex: 1,
+    marginTop: 5,
   },
-  sectionTitle: {
-    color: COLORS.muted,
-    fontWeight: '600',
-    fontSize: 11,
-    letterSpacing: 1,
+
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     marginBottom: 14,
   },
+
+  sectionTitle: {
+    color: COLORS.text,
+    fontWeight: '700',
+    fontSize: 23,
+    letterSpacing: -0.5,
+  },
+
+  addButton: {
+    backgroundColor: COLORS.primary,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingVertical: 10,
+    paddingHorizontal: 15,
+    borderRadius: 13,
+  },
+
+  addButtonText: {
+    color: COLORS.dark,
+    fontWeight: '700',
+    fontSize: 14,
+  },
+
+  disabled: {
+    opacity: 0.5,
+  },
+
   responsibilityCard: {
     padding: 16,
     borderRadius: 20,
     backgroundColor: COLORS.card,
     marginBottom: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
   },
+
   responsibilityTop: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
   },
+
   billIcon: {
     width: 44,
     height: 44,
@@ -949,21 +1351,50 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
+
   billName: {
     color: COLORS.text,
     fontSize: 16,
     fontWeight: '600',
   },
+
   billDate: {
     color: COLORS.muted,
     fontSize: 12,
     marginTop: 5,
   },
+
+  deadline: {
+    alignItems: 'flex-end',
+    gap: 6,
+  },
+
+  duePill: {
+    backgroundColor: COLORS.secondary,
+    paddingVertical: 6,
+    paddingHorizontal: 9,
+    borderRadius: 10,
+  },
+
+  urgentPill: {
+    backgroundColor: '#4C2B3C',
+  },
+
+  soonPill: {
+    backgroundColor: '#443526',
+  },
+
   dueLabel: {
     color: COLORS.primary,
     fontSize: 12,
     fontWeight: '600',
   },
+
+  nextDate: {
+    color: COLORS.muted,
+    fontSize: 11,
+  },
+
   actions: {
     flexDirection: 'row',
     justifyContent: 'flex-end',
@@ -973,16 +1404,20 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: COLORS.secondary,
   },
+
   actionButton: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingVertical: 4,
+    paddingVertical: 9,
+    paddingHorizontal: 6,
   },
+
   actionText: {
     color: COLORS.muted,
     fontSize: 13,
   },
+
   primaryButton: {
     backgroundColor: COLORS.primary,
     borderRadius: 16,
@@ -993,33 +1428,41 @@ const styles = StyleSheet.create({
     gap: 8,
     marginTop: 10,
   },
+
   primaryButtonText: {
     color: COLORS.dark,
     fontWeight: '700',
     fontSize: 15,
   },
+
   formCard: {
     backgroundColor: COLORS.card,
     borderRadius: 20,
     padding: 18,
     marginBottom: 24,
+    borderWidth: 1,
+    borderColor: COLORS.border,
   },
+
   formHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 16,
   },
+
   formTitle: {
     color: COLORS.text,
     fontSize: 20,
     fontWeight: '700',
   },
+
   inputLabel: {
     color: COLORS.muted,
     fontSize: 13,
     marginBottom: 8,
   },
+
   input: {
     backgroundColor: COLORS.background,
     borderWidth: 1,
@@ -1030,12 +1473,14 @@ const styles = StyleSheet.create({
     fontSize: 16,
     marginBottom: 18,
   },
+
   categories: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
     marginBottom: 12,
   },
+
   category: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1044,17 +1489,21 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     padding: 10,
   },
+
   selectedCategory: {
     backgroundColor: COLORS.primary,
   },
+
   categoryText: {
     color: COLORS.text,
     fontSize: 12,
   },
+
   selectedCategoryText: {
     color: COLORS.dark,
     fontWeight: '600',
   },
+
   formReminderInfo: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1065,12 +1514,14 @@ const styles = StyleSheet.create({
     marginTop: 4,
     marginBottom: 8,
   },
+
   formReminderText: {
     color: COLORS.muted,
     fontSize: 12,
     lineHeight: 18,
     flex: 1,
   },
+
   emptyCard: {
     padding: 30,
     borderRadius: 20,
@@ -1078,17 +1529,130 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
   },
+
   emptyTitle: {
     color: COLORS.text,
     fontSize: 18,
     fontWeight: '700',
   },
+
   emptyText: {
     color: COLORS.muted,
     fontSize: 14,
     textAlign: 'center',
     lineHeight: 20,
   },
+
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 22,
+    paddingVertical: 14,
+  },
+
+  modalTitle: {
+    color: COLORS.text,
+    fontSize: 22,
+    fontWeight: '800',
+  },
+
+  modalContent: {
+    padding: 22,
+    paddingTop: 6,
+    paddingBottom: 40,
+  },
+
+  scheduleHero: {
+    backgroundColor: COLORS.primary,
+    borderRadius: 24,
+    padding: 22,
+    marginBottom: 16,
+  },
+
+  scheduleNumber: {
+    fontSize: 48,
+    fontWeight: '800',
+    color: COLORS.dark,
+    marginTop: 9,
+    letterSpacing: -2,
+  },
+
+  scheduleLabel: {
+    color: COLORS.dark,
+    fontSize: 19,
+    fontWeight: '700',
+  },
+
+  scheduleDescription: {
+    color: '#493363',
+    fontSize: 14,
+    lineHeight: 21,
+    marginTop: 10,
+  },
+
+  warningCard: {
+    backgroundColor: '#443526',
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 16,
+    flexDirection: 'row',
+    gap: 10,
+    alignItems: 'center',
+  },
+
+  warningText: {
+    color: COLORS.soon,
+    fontSize: 13,
+    lineHeight: 20,
+    flex: 1,
+  },
+
+  testButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 16,
+    borderRadius: 16,
+    backgroundColor: COLORS.card,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    marginBottom: 25,
+  },
+
+  scheduleNote: {
+    color: COLORS.muted,
+    fontSize: 12,
+    marginTop: 7,
+    marginBottom: 15,
+  },
+
+  scheduleItem: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 15,
+    backgroundColor: COLORS.card,
+    marginBottom: 10,
+  },
+
+  scheduleDate: {
+    color: COLORS.primary,
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 5,
+  },
+
+  scheduleMessage: {
+    color: COLORS.muted,
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: 6,
+  },
+
   footer: {
     color: COLORS.muted,
     textAlign: 'center',
