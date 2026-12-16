@@ -2,6 +2,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Alert,
+  AppState,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
@@ -28,6 +29,12 @@ import {
   getDueLabel,
 } from './utils/dates';
 
+import {
+  syncReminders,
+  getScheduledReminders,
+  buildReminderPlan,
+} from './utils/notifications';
+
 const COLORS = {
   background: '#17131F',
   card: '#282033',
@@ -47,6 +54,7 @@ const CATEGORIES = [
   { name: 'Other', icon: 'calendar' },
 ];
 
+// Allow notifications while DueBuddy is open.
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
     shouldShowBanner: true,
@@ -61,21 +69,31 @@ export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  const [reminderStatus, setReminderStatus] = useState(
+    'Checking reminders...'
+  );
+
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [name, setName] = useState('');
   const [day, setDay] = useState('');
   const [category, setCategory] = useState('Other');
 
+  const [currentDate, setCurrentDate] = useState(new Date());
+
   const scrollRef = useRef(null);
   const saveLock = useRef(false);
 
-  // Load saved information when the app starts.
+  // Load saved information when the application starts.
   useEffect(() => {
     async function initialize() {
       try {
         const saved = await loadResponsibilities();
+
         setResponsibilities(saved);
+
+        await refreshReminders(saved);
+
         setLoaded(true);
       } catch (error) {
         Alert.alert(
@@ -88,7 +106,60 @@ export default function App() {
     initialize();
   }, []);
 
-  // Save changes to local storage.
+  // Refresh reminders when returning to the application.
+  useEffect(() => {
+    if (!loaded) return;
+
+    const subscription = AppState.addEventListener(
+      'change',
+      async (nextState) => {
+        if (nextState === 'active') {
+          setCurrentDate(new Date());
+
+          if (saveLock.current) return;
+
+          saveLock.current = true;
+          setSaving(true);
+
+          try {
+            await refreshReminders(responsibilities);
+          } finally {
+            saveLock.current = false;
+            setSaving(false);
+          }
+        }
+      }
+    );
+
+    return () => subscription.remove();
+  }, [loaded, responsibilities]);
+
+  // Synchronize automatic reminders.
+  async function refreshReminders(items) {
+    try {
+      const result = await syncReminders(items);
+
+      if (!result.authorized) {
+        setReminderStatus('Notifications disabled');
+        return;
+      }
+
+      setReminderStatus(
+        `${result.count} automatic reminders scheduled`
+      );
+    } catch (error) {
+      console.error('Reminder scheduling error:', error);
+
+      setReminderStatus('Reminder scheduling failed');
+
+      Alert.alert(
+        'Reminder error',
+        'Your responsibilities are saved, but some reminders could not be scheduled. Reopen DueBuddy to retry.'
+      );
+    }
+  }
+
+  // Save changes and update notifications.
   async function updateResponsibilities(updated) {
     if (!loaded || saveLock.current) return false;
 
@@ -97,7 +168,11 @@ export default function App() {
 
     try {
       await saveResponsibilities(updated);
+
       setResponsibilities(updated);
+
+      await refreshReminders(updated);
+
       return true;
     } catch (error) {
       Alert.alert('Error', 'Unable to save changes.');
@@ -108,6 +183,7 @@ export default function App() {
     }
   }
 
+  // Reset the add/edit form.
   function resetForm() {
     setName('');
     setDay('');
@@ -119,7 +195,11 @@ export default function App() {
   function openAddForm() {
     resetForm();
     setShowForm(true);
-    scrollRef.current?.scrollTo({ y: 0, animated: true });
+
+    scrollRef.current?.scrollTo({
+      y: 0,
+      animated: true,
+    });
   }
 
   function openEditForm(item) {
@@ -128,20 +208,34 @@ export default function App() {
     setDay(String(item.day));
     setCategory(item.category);
     setShowForm(true);
-    scrollRef.current?.scrollTo({ y: 0, animated: true });
+
+    scrollRef.current?.scrollTo({
+      y: 0,
+      animated: true,
+    });
   }
 
-  // Add a new responsibility or update an existing one.
+  // Add or update a responsibility.
   async function handleSave() {
     const dueDay = Number(day);
 
     if (!name.trim()) {
-      Alert.alert('Missing name', 'Enter a responsibility name.');
+      Alert.alert(
+        'Missing name',
+        'Enter a responsibility name.'
+      );
       return;
     }
 
-    if (!Number.isInteger(dueDay) || dueDay < 1 || dueDay > 28) {
-      Alert.alert('Invalid date', 'Enter a day between 1 and 28.');
+    if (
+      !Number.isInteger(dueDay) ||
+      dueDay < 1 ||
+      dueDay > 31
+    ) {
+      Alert.alert(
+        'Invalid date',
+        'Enter a day between 1 and 31.'
+      );
       return;
     }
 
@@ -166,13 +260,16 @@ export default function App() {
     }
   }
 
-  // Confirm before deleting a responsibility.
+  // Delete a responsibility and cancel its reminders.
   function handleDelete(item) {
     Alert.alert(
       'Delete responsibility?',
       `Remove ${item.name} from DueBuddy?`,
       [
-        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Cancel',
+          style: 'cancel',
+        },
         {
           text: 'Delete',
           style: 'destructive',
@@ -181,7 +278,8 @@ export default function App() {
               (current) => current.id !== item.id
             );
 
-            const success = await updateResponsibilities(updated);
+            const success =
+              await updateResponsibilities(updated);
 
             if (success && editingId === item.id) {
               resetForm();
@@ -192,7 +290,81 @@ export default function App() {
     );
   }
 
-  // Preserve our working CP3 notification test.
+  // Inspect the actual scheduled notifications.
+  async function viewScheduledReminders() {
+    try {
+      const scheduled = await getScheduledReminders();
+
+      const scheduledIds = new Set(
+        scheduled.map((item) => item.identifier)
+      );
+
+      const plan = buildReminderPlan(responsibilities);
+      const upcoming = [];
+
+      for (const item of plan) {
+        if (!scheduledIds.has(item.identifier)) continue;
+
+        const timestamp =
+          await Notifications.getNextTriggerDateAsync(
+            item.trigger
+          );
+
+        if (timestamp !== null) {
+          upcoming.push({
+            message: item.content.body,
+            timestamp,
+          });
+        }
+      }
+
+      upcoming.sort(
+        (a, b) => a.timestamp - b.timestamp
+      );
+
+      const details = upcoming
+        .slice(0, 5)
+        .map((item) => {
+          const date = new Date(item.timestamp);
+
+          return `${date.toLocaleString()}\n${item.message}`;
+        })
+        .join('\n\n');
+
+      Alert.alert(
+        `${scheduled.length} scheduled reminders`,
+        details
+          ? `Next 5 reminders (or fewer):\n\n${details}`
+          : 'No upcoming reminders found.'
+      );
+    } catch (error) {
+      Alert.alert('Error', error.message);
+    }
+  }
+
+  // Open the notification management menu.
+  function openReminderMenu() {
+    Alert.alert(
+      'DueBuddy reminders',
+      reminderStatus,
+      [
+        {
+          text: 'View schedule',
+          onPress: viewScheduledReminders,
+        },
+        {
+          text: 'Send test notification',
+          onPress: scheduleTestNotification,
+        },
+        {
+          text: 'Close',
+          style: 'cancel',
+        },
+      ]
+    );
+  }
+
+  // Preserve the working CP3 notification test.
   async function scheduleTestNotification() {
     try {
       const { status } =
@@ -228,20 +400,27 @@ export default function App() {
     }
   }
 
-  // Sort responsibilities by their upcoming deadlines.
-  const sortedResponsibilities = [...responsibilities].sort(
-    (a, b) => getDaysRemaining(a.day) - getDaysRemaining(b.day)
-  );
+  // Sort responsibilities by upcoming deadline.
+  const sortedResponsibilities =
+    [...responsibilities].sort(
+      (a, b) =>
+        getDaysRemaining(a.day) -
+        getDaysRemaining(b.day)
+    );
 
+  // Count responsibilities due within seven days.
   const upcomingCount = responsibilities.filter(
     (item) => getDaysRemaining(item.day) <= 7
   ).length;
 
-  const todayLabel = new Date().toLocaleDateString('en-US', {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-  });
+  const todayLabel = currentDate.toLocaleDateString(
+    'en-US',
+    {
+      weekday: 'long',
+      month: 'long',
+      day: 'numeric',
+    }
+  );
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -249,7 +428,9 @@ export default function App() {
 
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={
+          Platform.OS === 'ios' ? 'padding' : undefined
+        }
       >
         <ScrollView
           ref={scrollRef}
@@ -259,12 +440,15 @@ export default function App() {
         >
           {/* Header */}
           <View style={styles.header}>
-            <Text style={styles.logo}>duebuddy.</Text>
+            <Text style={styles.logo}>
+              duebuddy.
+            </Text>
 
             <Pressable
               style={styles.iconButton}
-              onPress={scheduleTestNotification}
-              accessibilityLabel="Send test notification"
+              onPress={openReminderMenu}
+              accessibilityLabel="Manage reminders"
+              disabled={!loaded || saving}
             >
               <Feather
                 name="bell"
@@ -274,12 +458,16 @@ export default function App() {
             </Pressable>
           </View>
 
-          <Text style={styles.date}>{todayLabel}</Text>
+          <Text style={styles.date}>
+            {todayLabel}
+          </Text>
 
           {/* Welcome card */}
           <View style={styles.welcomeCard}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.greeting}>Hey, bestie!</Text>
+              <Text style={styles.greeting}>
+                Hey, bestie!
+              </Text>
 
               <Text style={styles.welcomeText}>
                 Being responsible looks good on you.
@@ -290,7 +478,7 @@ export default function App() {
               </Text>
             </View>
 
-            {/* Original DueBuddy mascot */}
+            {/* DueBuddy mascot */}
             <View style={styles.mascot}>
               <View style={styles.eyes}>
                 <View style={styles.eye}>
@@ -316,6 +504,7 @@ export default function App() {
               <Text style={styles.summaryNumber}>
                 {responsibilities.length}
               </Text>
+
               <Text style={styles.summaryLabel}>
                 Responsibilities
               </Text>
@@ -325,13 +514,29 @@ export default function App() {
               <Text style={styles.summaryNumber}>
                 {upcomingCount}
               </Text>
+
               <Text style={styles.summaryLabel}>
                 Due this week
               </Text>
             </View>
           </View>
 
-          {/* Add or edit form */}
+          {/* Automatic reminder status */}
+          <View style={styles.reminderCard}>
+            <Feather
+              name="bell"
+              size={17}
+              color={COLORS.primary}
+            />
+
+            <Text style={styles.reminderText}>
+              {saving
+                ? 'Updating reminders...'
+                : reminderStatus}
+            </Text>
+          </View>
+
+          {/* Add or edit responsibility form */}
           {showForm && (
             <View style={styles.formCard}>
               <View style={styles.formHeader}>
@@ -353,7 +558,9 @@ export default function App() {
                 </Pressable>
               </View>
 
-              <Text style={styles.inputLabel}>Name</Text>
+              <Text style={styles.inputLabel}>
+                Name
+              </Text>
 
               <TextInput
                 style={styles.input}
@@ -366,7 +573,7 @@ export default function App() {
               />
 
               <Text style={styles.inputLabel}>
-                Monthly due day (1–28)
+                Monthly due day (1–31)
               </Text>
 
               <TextInput
@@ -380,7 +587,9 @@ export default function App() {
                 editable={!saving}
               />
 
-              <Text style={styles.inputLabel}>Category</Text>
+              <Text style={styles.inputLabel}>
+                Category
+              </Text>
 
               <View style={styles.categories}>
                 {CATEGORIES.map((item) => (
@@ -417,19 +626,34 @@ export default function App() {
                 ))}
               </View>
 
+              <View style={styles.formReminderInfo}>
+                <Feather
+                  name="clock"
+                  size={16}
+                  color={COLORS.primary}
+                />
+
+                <Text style={styles.formReminderText}>
+                  Reminders at 10 AM: 3 days before,
+                  1 day before, and on the due date.
+                </Text>
+              </View>
+
               <Pressable
                 style={styles.primaryButton}
                 onPress={handleSave}
                 disabled={saving || !loaded}
               >
                 <Text style={styles.primaryButtonText}>
-                  {saving ? 'Saving...' : 'Save responsibility'}
+                  {saving
+                    ? 'Saving...'
+                    : 'Save responsibility'}
                 </Text>
               </Pressable>
             </View>
           )}
 
-          {/* Responsibilities list */}
+          {/* Responsibility list */}
           <Text style={styles.sectionTitle}>
             UPCOMING RESPONSIBILITIES
           </Text>
@@ -440,32 +664,37 @@ export default function App() {
             </Text>
           )}
 
-          {loaded && sortedResponsibilities.length === 0 && (
-            <View style={styles.emptyCard}>
-              <Feather
-                name="calendar"
-                size={32}
-                color={COLORS.primary}
-              />
+          {loaded &&
+            sortedResponsibilities.length === 0 && (
+              <View style={styles.emptyCard}>
+                <Feather
+                  name="calendar"
+                  size={32}
+                  color={COLORS.primary}
+                />
 
-              <Text style={styles.emptyTitle}>
-                Nothing here yet!
-              </Text>
+                <Text style={styles.emptyTitle}>
+                  Nothing here yet!
+                </Text>
 
-              <Text style={styles.emptyText}>
-                Add your first responsibility to get started.
-              </Text>
-            </View>
-          )}
+                <Text style={styles.emptyText}>
+                  Add your first responsibility to get started.
+                </Text>
+              </View>
+            )}
 
           {sortedResponsibilities.map((item) => {
             const categoryInfo =
               CATEGORIES.find(
-                (current) => current.name === item.category
+                (current) =>
+                  current.name === item.category
               ) || CATEGORIES[CATEGORIES.length - 1];
 
             return (
-              <View key={item.id} style={styles.responsibilityCard}>
+              <View
+                key={item.id}
+                style={styles.responsibilityCard}
+              >
                 <View style={styles.responsibilityTop}>
                   <View style={styles.billIcon}>
                     <Feather
@@ -501,7 +730,10 @@ export default function App() {
                       size={14}
                       color={COLORS.muted}
                     />
-                    <Text style={styles.actionText}>Edit</Text>
+
+                    <Text style={styles.actionText}>
+                      Edit
+                    </Text>
                   </Pressable>
 
                   <Pressable
@@ -514,6 +746,7 @@ export default function App() {
                       size={14}
                       color="#E8A0AC"
                     />
+
                     <Text style={{ color: '#E8A0AC' }}>
                       Delete
                     </Text>
@@ -657,7 +890,7 @@ const styles = StyleSheet.create({
   summaryRow: {
     flexDirection: 'row',
     gap: 12,
-    marginBottom: 24,
+    marginBottom: 16,
   },
   summaryCard: {
     flex: 1,
@@ -674,6 +907,21 @@ const styles = StyleSheet.create({
     color: COLORS.muted,
     fontSize: 12,
     marginTop: 4,
+  },
+  reminderCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: COLORS.card,
+    padding: 14,
+    borderRadius: 14,
+    marginBottom: 24,
+  },
+  reminderText: {
+    color: COLORS.primary,
+    fontSize: 13,
+    fontWeight: '500',
+    flex: 1,
   },
   sectionTitle: {
     color: COLORS.muted,
@@ -806,6 +1054,22 @@ const styles = StyleSheet.create({
   selectedCategoryText: {
     color: COLORS.dark,
     fontWeight: '600',
+  },
+  formReminderInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    backgroundColor: COLORS.background,
+    borderRadius: 12,
+    marginTop: 4,
+    marginBottom: 8,
+  },
+  formReminderText: {
+    color: COLORS.muted,
+    fontSize: 12,
+    lineHeight: 18,
+    flex: 1,
   },
   emptyCard: {
     padding: 30,

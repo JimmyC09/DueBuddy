@@ -1,18 +1,28 @@
 
+// Return a due date, including shorter months.
+export function getMonthlyDueDate(year, month, day) {
+  const lastDay = new Date(year, month + 1, 0).getDate();
+
+  return new Date(
+    year,
+    month,
+    Math.min(day, lastDay)
+  );
+}
+
 // Calculate the next monthly due date.
 export function getNextDueDate(day) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
-  let dueDate = new Date(
+  let dueDate = getMonthlyDueDate(
     today.getFullYear(),
     today.getMonth(),
     day
   );
 
-  // If this month's deadline passed, use next month.
   if (dueDate < today) {
-    dueDate = new Date(
+    dueDate = getMonthlyDueDate(
       today.getFullYear(),
       today.getMonth() + 1,
       day
